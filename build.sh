@@ -8,6 +8,8 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 src="$1" version="$2" target="$3" options="$4" key="$5" out="$6"
+# the workflow passes these in the environment too; make would read TARGET/VERSION/OPTIONS as its own
+unset TARGET VERSION OPTIONS OPTS KEY
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 cd "$src"
