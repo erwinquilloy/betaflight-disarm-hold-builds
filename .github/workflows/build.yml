@@ -1,0 +1,146 @@
+name: Build on request
+# A build request is an issue opened from the download page. This checks it against the allow lists,
+# builds Betaflight with the selected options and the disarm hold, publishes the hex as release
+# b-<key>, answers on the issue and closes it. The same selection again reuses that release.
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+concurrency:
+  group: request-${{ github.event.issue.number }}
+
+jobs:
+  check:
+    if: startsWith(github.event.issue.title, 'Build request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ok: ${{ steps.req.outputs.ok }}
+      why: ${{ steps.req.outputs.why }}
+      version: ${{ steps.req.outputs.version }}
+      commit: ${{ steps.req.outputs.commit }}
+      target: ${{ steps.req.outputs.target }}
+      options: ${{ steps.req.outputs.options }}
+      key: ${{ steps.req.outputs.key }}
+      done: ${{ steps.cache.outputs.done }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: req
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: python3 request.py . | tee -a "$GITHUB_OUTPUT"
+      - id: cache
+        if: steps.req.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.req.outputs.key }}
+        run: |
+          if gh release view "b-$KEY" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.ok == 'true' && needs.check.outputs.done != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TARGET: ${{ needs.check.outputs.target }}
+      OPTS: ${{ needs.check.outputs.options }}
+      KEY: ${{ needs.check.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: recipe
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: betaflight/betaflight
+          ref: ${{ needs.check.outputs.commit }}
+          path: betaflight
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: betaflight/tools
+          key: arm-sdk-${{ needs.check.outputs.version }}
+      - name: Build
+        run: bash recipe/build.sh betaflight "$VERSION" "$TARGET" "$OPTS" "$KEY" out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hex
+          path: out/*
+          retention-days: 2
+
+  answer:
+    needs: [check, build]
+    if: always() && needs.check.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE: ${{ github.event.issue.number }}
+      OK: ${{ needs.check.outputs.ok }}
+      WHY: ${{ needs.check.outputs.why }}
+      DONE: ${{ needs.check.outputs.done }}
+      BUILD: ${{ needs.build.result }}
+      VERSION: ${{ needs.check.outputs.version }}
+      TARGET: ${{ needs.check.outputs.target }}
+      KEY: ${{ needs.check.outputs.key }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.build.result == 'success'
+        with:
+          name: hex
+          path: out
+      - name: Publish and answer
+        run: |
+          set -euo pipefail
+          page="https://erwinquilloy.github.io/firmware-tools/betaflight/"
+          say() { gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" --body "$1"; }
+          if [ "$OK" != "true" ]; then
+            say "This request can't be built: ${WHY:-the request is not readable}. Please make a new request from the [download page]($page)."
+            gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" --reason "not planned"
+            exit 0
+          fi
+          tag="b-$KEY"
+          if [ "$DONE" != "true" ]; then
+            if [ "$BUILD" != "success" ]; then
+              say "The build of $TARGET ($VERSION) failed. Log: $RUN"
+              gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" --reason "not planned"
+              exit 1
+            fi
+            {
+              echo "**UNOFFICIAL.** Betaflight $VERSION for $TARGET with one addition: \`osd_msp_disarm_hold\` (0-7 s, default 0 = off). Not made or supported by the Betaflight team. Test with props off first."
+              echo
+              echo '```'
+              cat out/build-info.txt
+              echo '```'
+              echo
+              echo "Source: official Betaflight $VERSION plus \`disarm_hold_${VERSION}.patch\` (attached). Build recipe: $GITHUB_REPOSITORY, commit $GITHUB_SHA. Requested in #$ISSUE. License: GPL-3.0."
+            } > notes.md
+            cp "patches/disarm_hold_$VERSION.patch" COPYING out/
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Betaflight $VERSION $TARGET + MSP disarm hold (unofficial)" --notes-file notes.md \
+              out/*.hex out/build-info.txt "out/disarm_hold_$VERSION.patch" out/COPYING
+          fi
+          file=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(endswith(".hex"))')
+          say "Ready: [$file](https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file). The [download page]($page) also shows it. Flash with Load Firmware [Local], then follow the install steps on the page."
+          gh issue close "$ISSUE" -R "$GITHUB_REPOSITORY" --reason completed

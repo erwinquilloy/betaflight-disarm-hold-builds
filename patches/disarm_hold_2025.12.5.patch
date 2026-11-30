@@ -1,0 +1,134 @@
+diff --git a/src/main/cli/settings.c b/src/main/cli/settings.c
+index 1c9b159..a830805 100644
+--- a/src/main/cli/settings.c
++++ b/src/main/cli/settings.c
+@@ -1567,6 +1567,9 @@ const clivalue_t valueTable[] = {
+ #ifdef USE_SPEC_PREARM_SCREEN
+     { "osd_show_spec_prearm",       VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_OSD_CONFIG, offsetof(osdConfig_t, osd_show_spec_prearm) },
+ #endif // USE_SPEC_PREARM_SCREEN
++#ifdef USE_MSP_DISPLAYPORT
++    { "osd_msp_disarm_hold",        VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, OSD_MSP_DISARM_HOLD_MAX }, PG_OSD_CONFIG, offsetof(osdConfig_t, msp_disarm_hold) },
++#endif
+     { "osd_tim1",                   VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, INT16_MAX }, PG_OSD_CONFIG, offsetof(osdConfig_t, timers[OSD_TIMER_1]) },
+     { "osd_tim2",                   VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, INT16_MAX }, PG_OSD_CONFIG, offsetof(osdConfig_t, timers[OSD_TIMER_2]) },
+ 
+diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
+index c890a0a..23f471c 100644
+--- a/src/main/msp/msp.c
++++ b/src/main/msp/msp.c
+@@ -67,6 +67,7 @@
+ #include "drivers/serial.h"
+ #include "drivers/serial_escserial.h"
+ #include "drivers/system.h"
++#include "drivers/time.h"
+ #include "drivers/transponder_ir.h"
+ #include "drivers/usb_msc.h"
+ #include "drivers/vtx_common.h"
+@@ -95,6 +96,7 @@
+ #include "io/asyncfatfs/asyncfatfs.h"
+ #include "io/beeper.h"
+ #include "io/flashfs.h"
++#include "io/displayport_msp.h"
+ #include "io/gimbal.h"
+ #include "io/gps.h"
+ #include "io/ledstrip.h"
+@@ -620,6 +622,55 @@ static void serializeDataflashReadReply(sbuf_t *dst, uint32_t address, const uin
+ }
+ #endif // USE_FLASHFS
+ 
++#ifdef USE_MSP_DISPLAYPORT
++// true when the request arrived on the HD VTX port (the UART with both MSP and VTX_MSP)
++static bool mspSrcIsVtxPort(mspDescriptor_t srcDesc)
++{
++    const serialPortIdentifier_e vtxPort = displayPortMspGetSerial();
++
++    return vtxPort != SERIAL_PORT_NONE && srcDesc == getMspSerialPortDescriptor(vtxPort);
++}
++#endif
++
++#ifdef USE_MSP_DISPLAYPORT
++/*
++ * HD goggles (DJI O3/O4, Walksnail) stop their DVR as soon as the ARM bit in MSP_STATUS clears,
++ * so the post-flight statistics screen is never recorded. With osd_msp_disarm_hold > 0 the
++ * replies to the HD VTX port keep reporting ARM for that many seconds after a disarm. Every other
++ * MSP port (Configurator, receivers and links using MSP, MSP over telemetry) and the flight
++ * controller itself see the real arming state; nothing changes with the default of 0.
++ *
++ * The disarm is latched when the VTX port next asks for its status, and the hold runs on the
++ * 32-bit millisecond clock, so it is not affected by the microsecond clock wrapping.
++ */
++static bool mspVtxPortDisarmHold(void)
++{
++    static bool wasArmed;
++    static bool holding;
++    static timeMs_t holdUntilMs;
++
++    if (ARMING_FLAG(ARMED)) {
++        wasArmed = true;
++        holding = false;
++        return false;
++    }
++
++    const uint8_t holdS = MIN(osdConfig()->msp_disarm_hold, OSD_MSP_DISARM_HOLD_MAX);
++
++    if (wasArmed) {
++        wasArmed = false;
++        holding = holdS > 0;
++        holdUntilMs = millis() + holdS * 1000;
++    }
++
++    if (holding && cmp32(millis(), holdUntilMs) >= 0) {
++        holding = false;
++    }
++
++    return holding;
++}
++#endif
++
+ /*
+  * Returns true if the command was processd, false otherwise.
+  * May set mspPostProcessFunc to a function to be called once the command has been processed
+@@ -1086,7 +1137,7 @@ static bool mspProcessOutCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, sbuf_t
+ {
+     bool unsupportedCommand = false;
+ 
+-#if !defined(USE_VTX_COMMON) || !defined(USE_VTX_MSP)
++#if (!defined(USE_VTX_COMMON) || !defined(USE_VTX_MSP)) && !defined(USE_MSP_DISPLAYPORT)
+     UNUSED(srcDesc);
+ #endif
+ 
+@@ -1095,6 +1146,11 @@ static bool mspProcessOutCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, sbuf_t
+     case MSP_STATUS: {
+         boxBitmask_t flightModeFlags;
+         const int flagBits = packFlightModeFlags(&flightModeFlags);
++#ifdef USE_MSP_DISPLAYPORT
++        if (mspSrcIsVtxPort(srcDesc) && mspVtxPortDisarmHold()) {
++            bitArraySet(&flightModeFlags, BOXARM);      // BOXARM is always active and always the first MSP box
++        }
++#endif
+ 
+         sbufWriteU16(dst, getTaskDeltaTimeUs(TASK_PID));
+ #ifdef USE_I2C
+diff --git a/src/main/osd/osd.h b/src/main/osd/osd.h
+index 2753cde..aafe234 100644
+--- a/src/main/osd/osd.h
++++ b/src/main/osd/osd.h
+@@ -312,6 +312,8 @@ STATIC_ASSERT(OSD_WARNING_COUNT <= 32, osdwarnings_overflow);
+ extern const uint16_t osdTimerDefault[OSD_TIMER_COUNT];
+ extern const osd_stats_e osdStatsDisplayOrder[OSD_STAT_COUNT];
+ 
++#define OSD_MSP_DISARM_HOLD_MAX 7           // seconds, osd_msp_disarm_hold
++
+ typedef struct osdConfig_s {
+     // Alarms
+     uint16_t cap_alarm;
+@@ -363,6 +365,9 @@ typedef struct osdConfig_s {
+     uint8_t osd_show_spec_prearm;
+ #endif // USE_SPEC_PREARM_SCREEN
+     displayPortSeverity_e arming_logo;        // font from which to display logo on arming
++#ifdef USE_MSP_DISPLAYPORT
++    uint8_t msp_disarm_hold;                  // seconds the HD VTX port keeps reporting armed after a disarm
++#endif
+ } osdConfig_t;
+ 
+ PG_DECLARE(osdConfig_t, osdConfig);
