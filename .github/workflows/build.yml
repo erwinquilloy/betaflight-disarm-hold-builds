@@ -158,7 +158,7 @@ jobs:
             } > notes.md
             cp "patches/disarm_hold_$VERSION.patch" COPYING out/
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --prerelease --latest=false --target "$GITHUB_SHA" \
-              --title "Betaflight $VERSION $TARGET + MSP disarm hold (unofficial)" --notes-file notes.md \
+              --title "Betaflight $VERSION $TARGET ($KEY) + MSP disarm hold (unofficial)" --notes-file notes.md \
               out/*.hex out/build-info.txt "out/disarm_hold_$VERSION.patch" out/COPYING
           fi
           file=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(endswith(".hex"))')
