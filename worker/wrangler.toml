@@ -1,0 +1,13 @@
+name = "bf-disarm-hold"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# 3 build requests a minute per visitor (status checks are not limited)
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1001"
+simple = { limit = 3, period = 60 }
+
+# secret, set with: npx wrangler secret put GH_TOKEN
+# fine-grained token, only repository erwinquilloy/betaflight-disarm-hold-builds, permission Actions: read and write
