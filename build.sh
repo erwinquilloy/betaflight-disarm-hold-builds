@@ -34,7 +34,22 @@ git -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q --no-verify \
 rev=$(git rev-parse --short=8 HEAD)
 
 [ "${SKIP_SDK:-0}" = 1 ] || make -s arm_sdk_install
-make -j"$(nproc)" CONFIG="$target" OPTIONS="CLOUD_BUILD $options" EXTRA_FLAGS="-Werror"
+# CLOUD_BUILD skips Betaflight's local-build defaults, and common_post.h then drops every
+# USE_SERIALRX_* without USE_SERIALRX and every USE_TELEMETRY_* without USE_TELEMETRY.
+# The Betaflight build server adds these itself; so must we (plus the telemetry that the
+# radio protocols marked includesTelemetry bring along).
+extra=""
+for o in $options; do
+  case "$o" in
+    USE_SERIALRX_CRSF)      extra="$extra USE_TELEMETRY_CRSF" ;;
+    USE_SERIALRX_GHST)      extra="$extra USE_TELEMETRY_GHST" ;;
+    USE_SERIALRX_FPORT)     extra="$extra USE_TELEMETRY_SMARTPORT" ;;
+    USE_SERIALRX_JETIEXBUS) extra="$extra USE_TELEMETRY_JETIEXBUS" ;;
+  esac
+done
+case " $options " in *" USE_SERIALRX_"*) extra="$extra USE_SERIALRX" ;; esac
+case " $options $extra " in *" USE_TELEMETRY_"*) extra="$extra USE_TELEMETRY" ;; esac
+make -j"$(nproc)" CONFIG="$target" OPTIONS="CLOUD_BUILD $options$extra" EXTRA_FLAGS="-Werror"
 
 shopt -s nullglob
 hex=(obj/betaflight_"$version"_*_"$target".hex)
@@ -49,6 +64,6 @@ name="betaflight_${version}_${target}_dsarmhold_${key}_UNOFFICIAL.hex"
 cp "${hex[0]}" "$out/$name"
 {
   echo "version=$version"; echo "target=$target"; echo "revision=$rev"; echo "config=$cfgbranch $cfgrev"
-  echo "options=CLOUD_BUILD $options"; echo "file=$name"
+  echo "options=CLOUD_BUILD $options$extra"; echo "file=$name"
 } > "$out/build-info.txt"
 cat "$out/build-info.txt"
