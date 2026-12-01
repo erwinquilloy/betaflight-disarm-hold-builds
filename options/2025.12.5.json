@@ -288,11 +288,6 @@
       "value": "USE_WING",
       "default": false,
       "key": 16424
-    },
-    {
-      "name": "Visor_UHD_fonts",
-      "value": "USE_OSD_CANVAS_CLI",
-      "default": false
     }
   ],
   "motorProtocols": [

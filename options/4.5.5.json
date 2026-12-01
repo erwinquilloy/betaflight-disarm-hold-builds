@@ -264,11 +264,6 @@
       "value": "USE_VTX",
       "default": true,
       "key": 16421
-    },
-    {
-      "name": "Visor_UHD_fonts",
-      "value": "USE_OSD_CANVAS_CLI",
-      "default": false
     }
   ],
   "motorProtocols": [
