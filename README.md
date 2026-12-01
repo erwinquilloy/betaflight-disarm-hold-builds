@@ -10,7 +10,7 @@ every other MSP user sees the real state. Default 0 = off.
 Optional build option `USE_OSD_CANVAS_CLI` ("Visor_UHD_fonts" on the page): the OSD canvas is locked
 to 60x22 (the WTFOS size the Visor UHD fonts use) by default, so no CLI lines are needed. The size
 the VTX announces (MSP_SET_OSD_CANVAS) or the configurator's HD/SD switch no longer replaces it.
-`set osd_canvas_lock = OFF` gives the stock behaviour; `osd_canvas_width` / `osd_canvas_height` set
+`set osd_visor_uhd_fonts = OFF` gives the stock behaviour (`get visor` shows it); `osd_canvas_width` / `osd_canvas_height` set
 another size.
 
 Betaflight users pick their build options in the Betaflight App, so there is no single file per
