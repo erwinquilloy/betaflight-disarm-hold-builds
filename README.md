@@ -1,11 +1,17 @@
 # Betaflight + MSP disarm hold (unofficial builds on request)
 
-Build recipe for Betaflight 4.5.5 and 2025.12.5 with one addition, `osd_msp_disarm_hold`.
+Build recipe for Betaflight 4.5.5 and 2025.12.5 with `osd_msp_disarm_hold` (and an optional HD canvas lock).
 Not made or supported by the Betaflight team.
 
 The hold keeps telling the HD air unit "armed" for 0-7 seconds after a disarm, so goggles that
 record only while armed also record the stats screen. The flight controller disarms at once and
 every other MSP user sees the real state. Default 0 = off.
+
+Optional build option `USE_OSD_CANVAS_CLI` ("Visor_UHD_fonts" on the page): the OSD canvas is locked
+to 60x22 (the WTFOS size the Visor UHD fonts use) by default, so no CLI lines are needed. The size
+the VTX announces (MSP_SET_OSD_CANVAS) or the configurator's HD/SD switch no longer replaces it.
+`set osd_canvas_lock = OFF` gives the stock behaviour; `osd_canvas_width` / `osd_canvas_height` set
+another size.
 
 Betaflight users pick their build options in the Betaflight App, so there is no single file per
 board. Builds are made on request instead:

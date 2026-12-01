@@ -1,5 +1,5 @@
 diff --git a/src/main/cli/settings.c b/src/main/cli/settings.c
-index 1c9b159..a830805 100644
+index 1c9b159..eb2bb59 100644
 --- a/src/main/cli/settings.c
 +++ b/src/main/cli/settings.c
 @@ -1567,6 +1567,9 @@ const clivalue_t valueTable[] = {
@@ -12,8 +12,23 @@ index 1c9b159..a830805 100644
      { "osd_tim1",                   VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, INT16_MAX }, PG_OSD_CONFIG, offsetof(osdConfig_t, timers[OSD_TIMER_1]) },
      { "osd_tim2",                   VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, INT16_MAX }, PG_OSD_CONFIG, offsetof(osdConfig_t, timers[OSD_TIMER_2]) },
  
+@@ -1704,10 +1707,13 @@ const clivalue_t valueTable[] = {
+     { "osd_aux_channel",            VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 1, MAX_SUPPORTED_RC_CHANNEL_COUNT }, PG_OSD_CONFIG, offsetof(osdConfig_t, aux_channel) },
+     { "osd_aux_scale",              VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 1, 1000 }, PG_OSD_CONFIG, offsetof(osdConfig_t, aux_scale) },
+     { "osd_aux_symbol",             VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 255 },  PG_OSD_CONFIG, offsetof(osdConfig_t, aux_symbol) },
+-#ifdef OSD_CANVAS_SIZE_DEBUG
++#if defined(OSD_CANVAS_SIZE_DEBUG) || defined(USE_OSD_CANVAS_CLI)
+     { "osd_canvas_width",           VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 63 }, PG_OSD_CONFIG, offsetof(osdConfig_t, canvas_cols) },
+     { "osd_canvas_height",          VAR_UINT8  | MASTER_VALUE, .config.minmaxUnsigned = { 0, 31 }, PG_OSD_CONFIG, offsetof(osdConfig_t, canvas_rows) },
+ #endif
++#ifdef USE_OSD_CANVAS_CLI
++    { "osd_canvas_lock",            VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_OSD_CONFIG, offsetof(osdConfig_t, canvas_lock) },
++#endif
+ #ifdef USE_CRAFTNAME_MSGS
+     { "osd_craftname_msgs",   VAR_UINT8  | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON }, PG_OSD_CONFIG, offsetof(osdConfig_t, osd_craftname_msgs) },
+ #endif //USE_CRAFTNAME_MSGS
 diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
-index c890a0a..23f471c 100644
+index c890a0a..9de5c08 100644
 --- a/src/main/msp/msp.c
 +++ b/src/main/msp/msp.c
 @@ -67,6 +67,7 @@
@@ -109,25 +124,107 @@ index c890a0a..23f471c 100644
  
          sbufWriteU16(dst, getTaskDeltaTimeUs(TASK_PID));
  #ifdef USE_I2C
+@@ -4241,8 +4297,10 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
+                     // If switching to HD, don't wait for the VTX to communicate the correct resolution, just
+ #ifdef USE_OSD_HD
+                     // If an HD build, increase the canvas size to the HD default as that is what the user will expect
+-                    osdConfigMutable()->canvas_cols = OSD_HD_COLS;
+-                    osdConfigMutable()->canvas_rows = OSD_HD_ROWS;
++                    if (!CANVAS_LOCKED()) {
++                        osdConfigMutable()->canvas_cols = OSD_HD_COLS;
++                        osdConfigMutable()->canvas_rows = OSD_HD_ROWS;
++                    }
+                     // Also force use of MSP displayport
+                     osdConfigMutable()->displayPortDevice = OSD_DISPLAYPORT_DEVICE_MSP;
+ #else
+@@ -4253,8 +4311,10 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
+                     // Switching away from HD to SD
+ #ifdef USE_OSD_SD
+                     // SD is in the build; set canvas size to SD and displayport device to auto
+-                    osdConfigMutable()->canvas_cols = OSD_SD_COLS;
+-                    osdConfigMutable()->canvas_rows = (video_system == VIDEO_SYSTEM_NTSC) ? VIDEO_LINES_NTSC : VIDEO_LINES_PAL;
++                    if (!CANVAS_LOCKED()) {
++                        osdConfigMutable()->canvas_cols = OSD_SD_COLS;
++                        osdConfigMutable()->canvas_rows = (video_system == VIDEO_SYSTEM_NTSC) ? VIDEO_LINES_NTSC : VIDEO_LINES_PAL;
++                    }
+                     osdConfigMutable()->displayPortDevice = OSD_DISPLAYPORT_DEVICE_AUTO;
+ #else
+                     // must have an HD build option, keep existing HD video_system, do not change canvas size
+@@ -4390,8 +4450,12 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
+ #ifdef USE_OSD_HD
+     case MSP_SET_OSD_CANVAS:
+         {
+-            osdConfigMutable()->canvas_cols = sbufReadU8(src);
+-            osdConfigMutable()->canvas_rows = sbufReadU8(src);
++            const uint8_t cols = sbufReadU8(src);
++            const uint8_t rows = sbufReadU8(src);
++            if (!CANVAS_LOCKED()) {
++                osdConfigMutable()->canvas_cols = cols;
++                osdConfigMutable()->canvas_rows = rows;
++            }
+ 
+             if ((vcdProfile()->video_system != VIDEO_SYSTEM_HD) ||
+                 (osdConfig()->displayPortDevice != OSD_DISPLAYPORT_DEVICE_MSP)) {
+diff --git a/src/main/osd/osd.c b/src/main/osd/osd.c
+index d3d6054..5a549cd 100644
+--- a/src/main/osd/osd.c
++++ b/src/main/osd/osd.c
+@@ -426,6 +426,13 @@ void pgResetFn_osdConfig(osdConfig_t *osdConfig)
+     osdConfig->canvas_rows = OSD_SD_ROWS;
+ #endif
+ 
++#ifdef USE_OSD_CANVAS_CLI
++    // Visor UHD fonts: 60x22 canvas (as WTFOS), locked by default; osd_canvas_lock = OFF restores stock behaviour
++    osdConfig->canvas_cols = 60;
++    osdConfig->canvas_rows = 22;
++    osdConfig->canvas_lock = 1;
++#endif
++
+ #ifdef USE_OSD_QUICK_MENU
+     osdConfig->osd_use_quick_menu = true;
+ #endif // USE_OSD_QUICK_MENU
+@@ -545,11 +552,11 @@ void osdInit(displayPort_t *osdDisplayPortToUse, osdDisplayPortDevice_e displayP
+ #endif
+ 
+     if (osdDisplayPort->cols && osdDisplayPort->rows) {
+-        // Ensure that osd_canvas_width/height are correct
+-        if (osdConfig()->canvas_cols != osdDisplayPort->cols) {
++        // Ensure that osd_canvas_width/height are correct (unless osd_canvas_lock keeps the CLI values)
++        if (!CANVAS_LOCKED() && osdConfig()->canvas_cols != osdDisplayPort->cols) {
+             osdConfigMutable()->canvas_cols = osdDisplayPort->cols;
+         }
+-        if (osdConfig()->canvas_rows != osdDisplayPort->rows) {
++        if (!CANVAS_LOCKED() && osdConfig()->canvas_rows != osdDisplayPort->rows) {
+             osdConfigMutable()->canvas_rows = osdDisplayPort->rows;
+         }
+ 
 diff --git a/src/main/osd/osd.h b/src/main/osd/osd.h
-index 2753cde..aafe234 100644
+index 2753cde..1e1055c 100644
 --- a/src/main/osd/osd.h
 +++ b/src/main/osd/osd.h
-@@ -312,6 +312,8 @@ STATIC_ASSERT(OSD_WARNING_COUNT <= 32, osdwarnings_overflow);
+@@ -312,6 +312,13 @@ STATIC_ASSERT(OSD_WARNING_COUNT <= 32, osdwarnings_overflow);
  extern const uint16_t osdTimerDefault[OSD_TIMER_COUNT];
  extern const osd_stats_e osdStatsDisplayOrder[OSD_STAT_COUNT];
  
 +#define OSD_MSP_DISARM_HOLD_MAX 7           // seconds, osd_msp_disarm_hold
++#ifdef USE_OSD_CANVAS_CLI
++#define CANVAS_LOCKED() (osdConfig()->canvas_lock)
++#else
++#define CANVAS_LOCKED() false
++#endif
 +
  typedef struct osdConfig_s {
      // Alarms
      uint16_t cap_alarm;
-@@ -363,6 +365,9 @@ typedef struct osdConfig_s {
+@@ -363,6 +370,12 @@ typedef struct osdConfig_s {
      uint8_t osd_show_spec_prearm;
  #endif // USE_SPEC_PREARM_SCREEN
      displayPortSeverity_e arming_logo;        // font from which to display logo on arming
 +#ifdef USE_MSP_DISPLAYPORT
 +    uint8_t msp_disarm_hold;                  // seconds the HD VTX port keeps reporting armed after a disarm
++#endif
++#ifdef USE_OSD_CANVAS_CLI
++    uint8_t canvas_lock;                      // ON: keep osd_canvas_width/height, ignore sizes from the VTX or configurator
 +#endif
  } osdConfig_t;
  
